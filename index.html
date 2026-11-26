@@ -554,7 +554,7 @@ function nameDiff(a,b){if(!a.nameSig||!b.nameSig)return 0;let d=0;a.nameSig.forE
 function changeScore(a,b){if(a.page!==b.page||a.code!==b.code||a.answers.length!==b.answers.length)return 2;if(a.sid&&b.sid&&a.sid!==b.sid)return 2;
   let df=0;a.answers.forEach((v,i)=>{if(v!==b.answers[i])df++});let sc=df>=a.answers.length*0.25?1:df?0.5:0;if(nameDiff(a,b)>0.05)sc+=0.5;return sc}
 const sameSheet=(a,b)=>changeScore(a,b)<1;
-let lastAcc=null;
+let lastAcc=null,lastG=null,lastOv=null;
 function onResult(r,single){
   if(!r.ok){
     if(locked){miss++;if(miss>=4){locked=null;hideScore();overlay=null}}
@@ -564,9 +564,20 @@ function onResult(r,single){
     overlay=r.quad&&!locked?{quad:r.quad,col:'#f59e0b'}:(locked?overlay:null);return}
   miss=0;const s=sig(r);
   if(locked&&sameSheet(locked,r)){return}
-  if(!single){if(!stable||stable.s!==s||quadMove(stable.q,r.quad)>0.03){stable={s,q:r.quad,n:1};overlay={quad:r.quad,col:'#60a5fa'};say('جارٍ القراءة…');return}
-    if(++stable.n<3)return}
-  if(mode==='grade'&&!single&&lastAcc&&!r.sid&&changeScore(lastAcc,r)<0.5&&Date.now()-lastAcc.t<15000){locked=r;stable=null;return}
+  if(!single){
+    /* تجميع عدة قراءات لنفس الورقة: يقبل قراءتين متطابقتين، أو أغلبية خمس قراءات إن كان سؤال يتذبذب */
+    if(!stable||!sameSheet(stable.base,r)||quadMove(stable.q,r.quad)>0.06){stable={base:r,q:r.quad,reads:[r],t0:Date.now()};overlay={quad:r.quad,col:'#60a5fa'};say('جارٍ القراءة… ثبّت الجوال');return}
+    stable.q=r.quad;stable.reads.push(r);const R=stable.reads,n=R.length;
+    if(!(n>=2&&sig(R[n-1])===sig(R[n-2]))){
+      if(n<5){overlay={quad:r.quad,col:'#60a5fa'};return}
+      const last=R.slice(-7),mode1=arr=>{const c=new Map();arr.forEach(v=>c.set(v,(c.get(v)||0)+1));return[...c.entries()].sort((a,b)=>b[1]-a[1])[0][0]};
+      const ans=r.answers.map((_,i)=>mode1(last.map(x=>x.answers[i])));
+      const sids=last.map(x=>x.sid).filter(v=>v);const sid=sids.length>=Math.ceil(last.length/2)?mode1(sids):null;
+      const flags=ans.map((a,i)=>{const f=mode1(last.map(x=>x.flags[i]));return a===-1?'blank':a===-2?'multi':(f==='blank'||f==='multi'?'':f)});
+      r=Object.assign({},r,{answers:ans,sid,flags})}
+  }
+  if(mode==='grade'&&!single&&lastAcc&&!r.sid&&changeScore(lastAcc,r)<0.5&&Date.now()-lastAcc.t<15000){locked=r;stable=null;
+    if(lastG)showScore(lastG.big,lastG.small+'\n(صُحّحت قبل قليل، لم تُحسب مرة ثانية)',false);say('هذه الورقة صُحّحت قبل قليل ✓ اسحبها لتظهر التي تحتها');overlay=Object.assign({},lastOv||{},{quad:r.quad,col:'#22c55e',h:r.h,rows:r.rows});beep('ok');return}
   const g=grade(r);
   if(!g.ok){say(g.msg);if(!g.retry){locked=r;beep(false)}overlay={quad:r.quad,col:'#ef4444'};return}
   locked=r;lastAcc=Object.assign({t:Date.now()},r);stable=null;const nFl=mode==='grade'?r.flags.filter(Boolean).length:0;beep(nFl?'warn':'ok');
@@ -577,7 +588,7 @@ function onResult(r,single){
     $('kdone').hidden=false}
   else{const cnt=k=>r.flags.filter(f=>f===k).length;const w=[[cnt('blank'),'متروك'],[cnt('multi'),'أكثر من إجابة'],[cnt('erase'),'أثر مسح']].filter(x=>x[0]).map(x=>x[1]+' '+AR(x[0])).join('، ');
     showScore(g.big,g.small+(w?'\nانتبه: '+w:''),good);clearTimeout(scoreT);scoreT=setTimeout(hideScore,w?6000:3500);say(w?'تم مع تنبيه — راجع المعلَّم على الورقة ثم اسحبها':'تم ✓ اسحب الورقة لتظهر التي تحتها')}
-  overlay={quad:r.quad,col:'#22c55e',h:r.h,rows:r.rows,marks:g.marks}}
+  overlay={quad:r.quad,col:'#22c55e',h:r.h,rows:r.rows,marks:g.marks};if(mode==='grade'){lastG=g;lastOv=overlay}}
 function drawOverlay(f){if(!overlay)return;const P=(x,y)=>[f.ox+x*f.s,f.oy+y*f.s];
   dctx.lineWidth=Math.max(3,disp.width/220);dctx.strokeStyle=overlay.col;dctx.beginPath();overlay.quad.forEach((q,i)=>{const[x,y]=P(q.x,q.y);i?dctx.lineTo(x,y):dctx.moveTo(x,y)});dctx.closePath();dctx.stroke();
   if(!overlay.marks)return;const h=overlay.h;
