@@ -95,7 +95,7 @@ h2{font-size:19px;margin:0 0 10px}
 .stage .msg{position:absolute;left:12px;right:12px;bottom:12px;background:#000b;color:#fff;border-radius:12px;padding:10px 14px;font-size:17px;text-align:center}
 .stage .score{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:#fff;border-radius:16px;padding:6px 22px;text-align:center;box-shadow:0 4px 20px #0005;display:none}
 .stage .score b{display:block;font-size:44px;line-height:1.1}
-.stage .score span{font-size:14px;color:var(--mut)}
+.stage .score span{font-size:14px;color:var(--mut);white-space:pre-line;display:block}
 .kdone{position:absolute;left:12px;right:12px;bottom:12px;background:#fff;border-radius:16px;padding:16px;box-shadow:0 6px 30px #0006;text-align:center}
 .kdone .kt{font-size:19px;font-weight:700;color:var(--grn)}
 .kdone .ka{font-size:15px;margin:8px 0 12px;line-height:1.9}
@@ -105,6 +105,7 @@ h2{font-size:19px;margin:0 0 10px}
 .stage .idle{position:absolute;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;color:#e5e7eb;text-align:center;padding:20px}
 .stage .idle button{font-size:18px;padding:14px 26px}
 .keyinfo{margin-top:10px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:14px;color:var(--mut)}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-inline-end:5px;vertical-align:-1px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .chip{background:#fff;border:1px solid var(--line);border-radius:999px;padding:3px 12px;font-size:14px}
 .chip.g{border-color:#a7d7bb;background:#eef8f2}
@@ -215,6 +216,7 @@ dialog::backdrop{background:#0006}
       <div class="muted" id="cam-err" style="color:#fca5a5"></div>
     </div>
   </div>
+  <div class="legend"><span><i style="background:#f59e0b"></i>رأى الورقة: قرّب أو عدّل الميلان</span><span><i style="background:#60a5fa"></i>يقرأ الآن: ثبّت الجوال</span><span><i style="background:#22c55e"></i>تم التصحيح</span><span><i style="background:#ef4444"></i>مشكلة: اقرأ الرسالة أسفل الصورة</span></div>
   <div class="card keyinfo">
     <div class="row"><b style="flex:1">نموذج الإجابة</b><button class="ghost" id="b-clearkey" style="min-height:36px;padding:4px 12px">مسح النموذج</button></div>
     <div class="chips" id="keychips"></div>
@@ -391,7 +393,7 @@ function homography(src,dst){/* يحسب مصفوفة تحويل من src إلى
   const h=b.map((v,i)=>v/A[i][i]);h.push(1);return h}
 const mapPt=(h,X,Y)=>{const w=h[6]*X+h[7]*Y+1;return[(h[0]*X+h[1]*Y+h[2])/w,(h[3]*X+h[4]*Y+h[5])/w]};
 
-function analyze(img){/* img: ImageData */
+function analyze(img,opts){/* img: ImageData */
   const W=img.width,H=img.height,d=img.data,N=W*H;
   const g=new Uint8Array(N);for(let i=0,j=0;i<N;i++,j+=4)g[i]=(d[j]*77+d[j+1]*150+d[j+2]*29)>>8;
   const W1=W+1,I=new Uint32Array(W1*(H+1));
@@ -445,22 +447,40 @@ function analyze(img){/* img: ImageData */
   function readSheet(pick){
   const h=pick.h;
   const frac=(X,Y,rr,st)=>{let c=0,t=0;for(let dy=-rr;dy<=rr+1e-9;dy+=st)for(let dx=-rr;dx<=rr+1e-9;dx+=st){if(dx*dx+dy*dy>rr*rr)continue;const[x,y]=mapPt(h,X+dx,Y+dy);c+=dark(x,y);t++}return c/t};
-  /* علامات الأسئلة */
-  const prof=[];for(let Y=G.trackY0;Y<=G.trackY1;Y+=0.3){let c=0;for(const X of [10.6,12,13.4]){const[x,y]=mapPt(h,X,Y);c+=dark(x,y)}prof.push(c/3)}
-  const rows=[];let st=-1;
-  for(let i=0;i<=prof.length;i++){const on=i<prof.length&&prof[i]>=0.6;if(on&&st<0)st=i;if(!on&&st>=0){const len=(i-st)*0.3;if(len>=1.2&&len<=4.6)rows.push(G.trackY0+(st+i-1)/2*0.3);st=-1}}
-  if(!rows.length)return{ok:false,why:'norows',quad:pick.Q};
+  /* درجة التظليل = عتمة داخل الدائرة مقارنة بالورق المحيط بها مباشرة، فيبقى الحكم صحيحاً تحت الظل */
+  const gs=(x,y)=>{if(x<0||y<0||x>=W-1||y>=H-1)return 255;const x0=x|0,y0=y|0,fx=x-x0,fy=y-y0,i=y0*W+x0;return g[i]*(1-fx)*(1-fy)+g[i+1]*fx*(1-fy)+g[i+W]*(1-fx)*fy+g[i+W+1]*fx*fy};
+  const shade=(X,Y,ri,ra,rb)=>{/* نموذج لإضاءة الورق حول الدائرة (مستوى مائل) يتبع حافة الظل */
+    let P=[];for(const rr of [ra,(ra+rb)/2,rb])for(let t=0;t<24;t++){const an=t/24*6.2832,dx=rr*Math.cos(an),dy=rr*Math.sin(an);const[x,y]=mapPt(h,X+dx,Y+dy);P.push([dx,dy,gs(x,y)])}
+    let A=0,B=0,C=0;const fit=Q=>{let sv=0,sx=0,sy=0,xx=0,yy=0,xv=0,yv=0;for(const[dx,dy,v]of Q){sv+=v;sx+=dx;sy+=dy}const n=Q.length,mx=sx/n,my=sy/n;A=sv/n;for(const[dx,dy,v]of Q){xx+=(dx-mx)**2;yy+=(dy-my)**2;xv+=(dx-mx)*(v-A);yv+=(dy-my)*(v-A)}B=xx?xv/xx:0;C=yy?yv/yy:0;A=A-B*mx-C*my};
+    fit(P);for(let it=0;it<2;it++){const Q=P.filter(([dx,dy,v])=>v>=0.88*(A+B*dx+C*dy));if(Q.length<P.length*0.4)break;fit(Q)}
+    let sd=0,n=0;for(let dy=-ri;dy<=ri+1e-9;dy+=0.4)for(let dx=-ri;dx<=ri+1e-9;dx+=0.4){if(dx*dx+dy*dy>ri*ri)continue;const[x,y]=mapPt(h,X+dx,Y+dy);const pr=Math.max(20,A+B*dx+C*dy);sd+=Math.max(0,1-gs(x,y)/pr);n++}
+    return sd/n};
   /* رمز الصفحة */
-  const bit=x=>frac(x+pick.bx,G.bitY+pick.by,1.3,0.45)>0.5?1:0;
+  const bit=x=>(frac(x+pick.bx,G.bitY+pick.by,1.3,0.45)>0.5||shade(x+pick.bx,G.bitY+pick.by,1.2,3.0,3.4)>0.4)?1:0;
   let page=0;G.pageX.forEach((x,k)=>page|=bit(x)<<k);let code=0;G.codeX.forEach((x,k)=>code|=bit(x)<<k);
   if(!page)return{ok:false,why:'nopage',quad:pick.Q};
-  const decide=(rs,th)=>{let m=0;rs.forEach((v,i)=>{if(v>rs[m])m=i});if(rs[m]<th)return-1;const sec=Math.max(...rs.filter((v,i)=>i!==m));if(sec>=th&&sec>=rs[m]*0.6)return-2;return m};
-  const ratios=rows.map(Y=>G.optX.map(X=>frac(X,Y,1.7,0.42)));
-  const answers=ratios.map(r=>decide(r,0.36));
-  const sr=G.sidY.map(Y=>Array.from({length:10},(_,k)=>frac(G.sidX(k),Y,1.4,0.4)));
-  const tens=decide(sr[0],0.36),units=decide(sr[1],0.36);
+  /* مواقع الأسئلة: من النموذج المحفوظ إن وُجد (لا يتأثر بالظل)، وإلا من الشرطات الجانبية */
+  let rows=opts&&opts.rowsFor?opts.rowsFor(page,code):null;
+  if(!rows){
+    const prof=[];for(let Y=G.trackY0;Y<=G.trackY1;Y+=0.3){let c=0;for(const X of [10.6,12,13.4]){const[x,y]=mapPt(h,X,Y);c+=dark(x,y)}prof.push(c/3)}
+    rows=[];let st=-1;
+    for(let i=0;i<=prof.length;i++){const on=i<prof.length&&prof[i]>=0.6;if(on&&st<0)st=i;if(!on&&st>=0){const len=(i-st)*0.3;if(len>=1.2&&len<=4.6)rows.push(G.trackY0+(st+i-1)/2*0.3);st=-1}}
+    if(!rows.length)return{ok:false,why:'norows',quad:pick.Q}}
+  const decide=(rs,th)=>{let m=0;rs.forEach((v,i)=>{if(v>rs[m])m=i});if(rs[m]<th)return-1;const sec=Math.max(...rs.filter((v,i)=>i!==m));if(sec>=th&&sec>=rs[m]*0.7)return-2;return m};
+  const TH=0.2;
+  if(opts&&opts.rowsFor&&opts.rowsFor(page,code)){/* تحقق أن الورقة مطابقة لمواقع النموذج */
+    let hit=0;rows.forEach(Y=>{let best=0;for(const d of [-0.6,0,0.6])best=Math.max(best,frac(12,Y+d,0.9,0.3));if(best>0.4)hit++});
+    if(hit<rows.length*0.6)return{ok:false,why:'align',quad:pick.Q}}
+  const ratios=rows.map(Y=>G.optX.map(X=>shade(X,Y,1.7,3.1,3.7)));
+  const answers=ratios.map(r=>decide(r,TH));
+  /* تنبيهات: متروك، أكثر من إجابة، أثر مسح (دائرة ثانية فيها عتمة خفيفة) */
+  const flags=ratios.map((r,i)=>{const a=answers[i];if(a===-1)return'blank';if(a===-2)return'multi';const o=r.filter((v,j)=>j!==a);return Math.max(...o)>=0.13?'erase':''});
+  /* بصمة منطقة اسم الطالب (خط اليد) لاكتشاف تغيّر الورقة */
+  const nameSig=[];for(let cy=0;cy<3;cy++)for(let cx=0;cx<16;cx++){let c=0,t=0;for(let yy=0;yy<4;yy++)for(let xx=0;xx<8;xx++){const X=108+cx*4+xx*0.5,Y=38.5+cy*3.4+yy*0.85;const[x,y]=mapPt(h,X,Y);c+=dark(x,y);t++}nameSig.push(c/t)}
+  const sr=G.sidY.map(Y=>Array.from({length:10},(_,k)=>shade(G.sidX(k),Y,1.3,2.7,3.0)));
+  const tens=decide(sr[0],TH),units=decide(sr[1],TH);
   let sid=null;if(units>=0&&tens!==-2)sid=(tens>0?tens:0)*10+units;if(sid===0)sid=null;
-  return{ok:true,page,code,answers,rows,sid,h,quad:pick.Q}}}
+  return{ok:true,page,code,answers,flags,nameSig,ratios,rows,sid,h,quad:pick.Q}}}
 
 /* ===================== حالة التصحيح ===================== */
 let S=store.get('omr_scan',null)||{keys:{},code:null,results:[],names:''};
@@ -473,14 +493,14 @@ $('kd-more').onclick=()=>{$('kdone').hidden=true;overlay=null;say('ضع الصف
 function renderKey(){const ks=Object.keys(S.keys).sort((a,b)=>a-b);
   $('keychips').innerHTML=ks.length?ks.map(p=>`<span class="chip g">صفحة ${AR(p)}: ${AR(S.keys[p].length)} سؤالاً — ${S.keys[p].map((a,i)=>AR(i+1)+(a>=0?LET[a]:'؟')).join(' ')}</span>`).join(''):'<span class="muted">لم يُصوَّر النموذج بعد. اختر «تصوير نموذج الإجابة» وضع الجوال فوق النموذج المطبوع.</span>';
   $('scan-count').textContent=S.results.length?('صُحّحت '+AR(S.results.length)+' ورقة'):''}
-$('b-clearkey').onclick=async()=>{if(!await confirmBox('مسح نموذج الإجابة؟'))return;S.keys={};S.code=null;saveS();renderKey()};
+$('b-clearkey').onclick=async()=>{if(!await confirmBox('مسح نموذج الإجابة؟'))return;S.keys={};S.rows={};S.code=null;saveS();renderKey()};
 renderKey();
 
 function grade(res){/* يعيد كائن رسالة */
   const p=res.page;
   if(mode==='key'){
-    if(S.code!==null&&S.code!==res.code&&Object.keys(S.keys).length&&!S.keys[p]){S.keys={};}
-    S.code=res.code;S.keys[p]=res.answers.map(a=>a<0?-1:a);saveS();renderKey();
+    if(S.code!==null&&S.code!==res.code&&Object.keys(S.keys).length&&!S.keys[p]){S.keys={};S.rows={};}
+    S.code=res.code;S.keys[p]=res.answers.map(a=>a<0?-1:a);(S.rows=S.rows||{})[p]=res.rows.map(y=>Math.round(y*100)/100);saveS();renderKey();
     const miss=res.answers.filter(a=>a<0).length;
     return{ok:true,big:'✓',small:'حُفظ نموذج صفحة '+AR(p)+' ('+AR(res.answers.length)+' سؤالاً)'+(miss?' — '+AR(miss)+' بلا إجابة واضحة':''),marks:res.answers.map(a=>({a,k:a}))}}
   const key=S.keys[p];
@@ -490,9 +510,9 @@ function grade(res){/* يعيد كائن رسالة */
   let sc=0,tot=0;key.forEach((k,i)=>{if(k<0)return;tot++;if(res.answers[i]===k)sc++});
   let rec=res.sid?S.results.find(r=>r.sid===res.sid):null;let again=false;
   if(!rec){rec={id:Date.now()+''+Math.random().toString(36).slice(2,6),sid:res.sid,pages:{}};S.results.push(rec)}else again=!!rec.pages[p];
-  rec.pages[p]={ans:res.answers,score:sc,total:tot,t:Date.now()};saveS();renderKey();
+  rec.pages[p]={ans:res.answers,fl:res.flags,score:sc,total:tot,t:Date.now()};saveS();renderKey();
   const nm=res.sid?(studentName(res.sid)||('طالب رقم '+AR(res.sid))):'بدون رقم طالب';
-  return{ok:true,big:AR(sc)+' / '+AR(tot),small:nm+(Object.keys(S.keys).length>1?' — صفحة '+AR(p):'')+(again?' (أُعيد تصحيحها)':''),marks:res.answers.map((a,i)=>({a,k:key[i]}))}}
+  return{ok:true,big:AR(sc)+' / '+AR(tot),small:nm+(Object.keys(S.keys).length>1?' — صفحة '+AR(p):'')+(again?' (أُعيد تصحيحها)':''),marks:res.answers.map((a,i)=>({a,k:key[i],f:res.flags[i]}))}}
 const studentName=sid=>(S.names||'').split('\n').map(s=>s.trim())[sid-1]||'';
 
 /* ===================== الكاميرا ===================== */
@@ -502,9 +522,15 @@ let stream=null,video=null,running=false,last=0,busy=false,locked=null,stable=nu
 function say(t){const m=$('msg');m.hidden=!t;m.textContent=t||''}
 let scoreT=0;function hideScore(){clearTimeout(scoreT);$('score').style.display='none'}
 function showScore(big,small,good){$('score-v').textContent=big;$('score-v').style.color=good?'var(--grn)':'var(--ink)';$('score-s').textContent=small;$('score').style.display='block'}
-function beep(ok){try{if(!audio)return;const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=ok?880:300;g.gain.value=.12;o.connect(g);g.connect(audio.destination);o.start();o.stop(audio.currentTime+(ok?.13:.25))}catch(e){}try{navigator.vibrate&&navigator.vibrate(ok?60:[40,60,40])}catch(e){}}
+/* أصوات: نغمتان صاعدتان = تم، غيّر الورقة. ثلاث نغمات = تم مع تنبيه. نغمة منخفضة = مشكلة */
+function tone(f,t0,d,v){const o=audio.createOscillator(),g=audio.createGain();o.type='sine';o.frequency.value=f;g.gain.setValueAtTime(0,t0);g.gain.linearRampToValueAtTime(v,t0+0.015);g.gain.exponentialRampToValueAtTime(0.001,t0+d);o.connect(g);g.connect(audio.destination);o.start(t0);o.stop(t0+d+0.02)}
+function beep(kind){try{if(audio){if(audio.state==='suspended')audio.resume();const t=audio.currentTime+0.01;
+  if(kind===true||kind==='ok'){tone(880,t,0.18,0.5);tone(1320,t+0.16,0.28,0.5)}
+  else if(kind==='warn'){tone(880,t,0.16,0.5);tone(1320,t+0.15,0.16,0.5);tone(880,t+0.3,0.3,0.5)}
+  else{tone(260,t,0.4,0.55)}}}catch(e){}
+  try{navigator.vibrate&&navigator.vibrate(kind===true||kind==='ok'?120:kind==='warn'?[80,60,80,60,80]:[300])}catch(e){}}
 async function startCam(){
-  try{audio=audio||new (window.AudioContext||window.webkitAudioContext)()}catch(e){}
+  try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume&&audio.resume();beep('ok')}catch(e){}
   $('cam-err').textContent='';
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){$('cam-err').textContent='المتصفح لم يسمح بتشغيل الكاميرا المباشرة هنا. استخدم زر «تصوير ورقة واحدة» بالأعلى.';return}
   try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}})}
@@ -519,28 +545,38 @@ $('b-start').onclick=startCam;
 function fit(sw,sh){const cw=disp.width,ch=disp.height,s=Math.min(cw/sw,ch/sh);return{s,ox:(cw-sw*s)/2,oy:(ch-sh*s)/2}}
 function sizeDisp(){const r=disp.getBoundingClientRect(),dpr=Math.min(2,window.devicePixelRatio||1);const w=Math.round(r.width*dpr),h=Math.round(r.height*dpr);if(disp.width!==w||disp.height!==h){disp.width=w;disp.height=h}}
 function grab(src,sw,sh,maxD){const s=Math.min(1,maxD/Math.max(sw,sh));proc.width=Math.round(sw*s);proc.height=Math.round(sh*s);pctx.drawImage(src,0,0,proc.width,proc.height);return pctx.getImageData(0,0,proc.width,proc.height)}
+const anOpts=()=>({rowsFor:(p,c)=>mode==='grade'&&S.rows&&S.rows[p]&&S.code===c&&S.keys[p]&&S.rows[p].length===S.keys[p].length?S.rows[p]:null});
 const sig=r=>r.page+'|'+r.code+'|'+r.sid+'|'+r.answers.join(',');
 function quadMove(a,b){if(!a||!b)return 1;let m=0;for(let i=0;i<4;i++)m=Math.max(m,Math.hypot(a[i].x-b[i].x,a[i].y-b[i].y));const sz=Math.hypot(a[0].x-a[2].x,a[0].y-a[2].y);return m/sz}
+/* نفس الورقة ما زالت تحت الجوال؟ (يتسامح مع اختلاف قراءة سؤال أو سؤالين بسبب ظل أو حركة) */
+/* هل تغيّرت الورقة؟ علامات: رقم الطالب، الصفحة، تغيّر الإجابات، تغيّر خط اسم الطالب، ورفع الورقة (اختفاء المربعات) */
+function nameDiff(a,b){if(!a.nameSig||!b.nameSig)return 0;let d=0;a.nameSig.forEach((v,i)=>d+=Math.abs(v-b.nameSig[i]));return d/a.nameSig.length}
+function changeScore(a,b){if(a.page!==b.page||a.code!==b.code||a.answers.length!==b.answers.length)return 2;if(a.sid&&b.sid&&a.sid!==b.sid)return 2;
+  let df=0;a.answers.forEach((v,i)=>{if(v!==b.answers[i])df++});let sc=df>=a.answers.length*0.25?1:df?0.5:0;if(nameDiff(a,b)>0.05)sc+=0.5;return sc}
+const sameSheet=(a,b)=>changeScore(a,b)<1;
+let lastAcc=null;
 function onResult(r,single){
   if(!r.ok){
-    if(locked){miss++;if(miss>=3){locked=null;hideScore();overlay=null}}
+    if(locked){miss++;if(miss>=4){locked=null;hideScore();overlay=null}}
     stable=null;
     if(!locked)say(r.why==='nomarks'?'اجعل المربعات السوداء الأربعة داخل الصورة':'قرّب الجوال وثبّته قليلاً…');
     if(single){say('لم أتعرّف على الورقة. صوّرها كاملة من الأعلى بإضاءة جيدة.');beep(false)}
     overlay=r.quad&&!locked?{quad:r.quad,col:'#f59e0b'}:(locked?overlay:null);return}
   miss=0;const s=sig(r);
-  if(locked&&locked===s){return}
+  if(locked&&sameSheet(locked,r)){return}
   if(!single){if(!stable||stable.s!==s||quadMove(stable.q,r.quad)>0.03){stable={s,q:r.quad,n:1};overlay={quad:r.quad,col:'#60a5fa'};say('جارٍ القراءة…');return}
-    if(++stable.n<2)return}
+    if(++stable.n<3)return}
+  if(mode==='grade'&&!single&&lastAcc&&!r.sid&&changeScore(lastAcc,r)<0.5&&Date.now()-lastAcc.t<15000){locked=r;stable=null;return}
   const g=grade(r);
-  if(!g.ok){say(g.msg);if(!g.retry){locked=s;beep(false)}overlay={quad:r.quad,col:'#ef4444'};return}
-  locked=s;stable=null;beep(true);
+  if(!g.ok){say(g.msg);if(!g.retry){locked=r;beep(false)}overlay={quad:r.quad,col:'#ef4444'};return}
+  locked=r;lastAcc=Object.assign({t:Date.now()},r);stable=null;const nFl=mode==='grade'?r.flags.filter(Boolean).length:0;beep(nFl?'warn':'ok');
   const tot=g.marks.length,good=mode==='key'||g.marks.filter(m=>m.a===m.k).length===tot;
   if(mode==='key'){hideScore();say('');const miss=r.answers.filter(a=>a<0).length;
     $('kd-t').textContent='حُفظ نموذج الإجابة'+(Object.keys(S.keys).length>1||r.page>1?' للصفحة '+AR(r.page):'')+' — '+AR(r.answers.length)+' سؤالاً';
     $('kd-a').innerHTML=r.answers.map((a,i)=>`<span class="${a<0?'q':''}"><b>${AR(i+1)}</b> ${a>=0?LET[a]:'؟'}</span>`).join('')+(miss?`<div style="color:var(--red);font-size:14px">${AR(miss)} سؤال لم تُقرأ إجابته بوضوح (؟). ظلّلها جيداً في النموذج وأعد التصوير.</div>`:'');
     $('kdone').hidden=false}
-  else{showScore(g.big,g.small,good);clearTimeout(scoreT);scoreT=setTimeout(hideScore,3500);say('تم ✓ اسحب الورقة لتظهر التي تحتها')}
+  else{const cnt=k=>r.flags.filter(f=>f===k).length;const w=[[cnt('blank'),'متروك'],[cnt('multi'),'أكثر من إجابة'],[cnt('erase'),'أثر مسح']].filter(x=>x[0]).map(x=>x[1]+' '+AR(x[0])).join('، ');
+    showScore(g.big,g.small+(w?'\nانتبه: '+w:''),good);clearTimeout(scoreT);scoreT=setTimeout(hideScore,w?6000:3500);say(w?'تم مع تنبيه — راجع المعلَّم على الورقة ثم اسحبها':'تم ✓ اسحب الورقة لتظهر التي تحتها')}
   overlay={quad:r.quad,col:'#22c55e',h:r.h,rows:r.rows,marks:g.marks}}
 function drawOverlay(f){if(!overlay)return;const P=(x,y)=>[f.ox+x*f.s,f.oy+y*f.s];
   dctx.lineWidth=Math.max(3,disp.width/220);dctx.strokeStyle=overlay.col;dctx.beginPath();overlay.quad.forEach((q,i)=>{const[x,y]=P(q.x,q.y);i?dctx.lineTo(x,y):dctx.moveTo(x,y)});dctx.closePath();dctx.stroke();
@@ -548,11 +584,11 @@ function drawOverlay(f){if(!overlay)return;const P=(x,y)=>[f.ox+x*f.s,f.oy+y*f.s
   overlay.rows.forEach((Y,i)=>{const m=overlay.marks[i];if(!m)return;
     const circ=(j,col,fillIt)=>{const[x0,y0]=mapPt(h,G.optX[j],Y),[x1]=mapPt(h,G.optX[j]+G.bubR+1.2,Y);const[x,y]=P(x0,y0);const rr=Math.abs(x1-x0)*f.s;dctx.beginPath();dctx.arc(x,y,Math.max(rr,5),0,7);dctx.strokeStyle=col;dctx.lineWidth=Math.max(2.5,rr/3.2);dctx.stroke()};
     if(mode==='key'){if(m.a>=0)circ(m.a,'#22c55e')}
-    else{if(m.k>=0)circ(m.k,'#22c55e');if(m.a>=0&&m.a!==m.k)circ(m.a,'#ef4444');if(m.a<0){const[x0,y0]=mapPt(h,G.optX[3]-6,Y);const[x,y]=P(x0,y0);dctx.fillStyle='#ef4444';dctx.font='bold '+Math.round(disp.width/30)+'px Tahoma';dctx.fillText(m.a===-2?'أكثر من إجابة':'بلا إجابة',x,y)}}})}
+    else{if(m.k>=0)circ(m.k,'#22c55e');if(m.a>=0&&m.a!==m.k)circ(m.a,'#ef4444');if(m.f){const lab={blank:'متروك',multi:'أكثر من إجابة',erase:'أثر مسح'}[m.f],col={blank:'#f59e0b',multi:'#ef4444',erase:'#a855f7'}[m.f];const[x0,y0]=mapPt(h,G.optX[3]-5,Y);const[x,y]=P(x0,y0);const fs=Math.round(disp.width/28);dctx.font='bold '+fs+'px Tahoma';const tw=dctx.measureText(lab).width;dctx.fillStyle=col;dctx.fillRect(x-tw-8,y-fs*0.8,tw+12,fs*1.15);dctx.fillStyle='#fff';dctx.textAlign='right';dctx.fillText(lab,x,y+fs*0.2);dctx.textAlign='start'}}})}
 function loop(t){if(!running)return;requestAnimationFrame(loop);sizeDisp();
   const vw=video.videoWidth,vh=video.videoHeight;if(!vw)return;const f=fit(vw,vh);
   dctx.fillStyle='#111';dctx.fillRect(0,0,disp.width,disp.height);dctx.drawImage(video,f.ox,f.oy,vw*f.s,vh*f.s);
-  if(!busy&&t-last>120){busy=true;last=t;const im=grab(video,vw,vh,1100);const ps=proc.width/vw;try{const r=analyze(im);scaleRes(r,1/ps);onResult(r,false)}catch(e){console.error(e)}busy=false}
+  if(!busy&&t-last>120){busy=true;last=t;const im=grab(video,vw,vh,1100);const ps=proc.width/vw;try{const r=analyze(im,anOpts());scaleRes(r,1/ps);onResult(r,false)}catch(e){console.error(e)}busy=false}
   drawOverlay(f)}
 function scaleRes(r,k){/* تحويل الإحداثيات من صورة المعالجة إلى صورة المصدر */
   if(r.quad)r.quad=r.quad.map(q=>({x:q.x*k,y:q.y*k}));
@@ -562,7 +598,7 @@ function scaleRes(r,k){/* تحويل الإحداثيات من صورة المع
 $('b-photo').onclick=()=>{try{audio=audio||new (window.AudioContext||window.webkitAudioContext)()}catch(e){}$('photo').click()};
 $('photo').onchange=async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;stopCam();
   const url=URL.createObjectURL(file);const im=new Image();im.onload=()=>{still=im;$('idle').style.display='none';sizeDisp();locked=null;stable=null;
-    const data=grab(im,im.naturalWidth,im.naturalHeight,1400);const ps=proc.width/im.naturalWidth;let r;try{r=analyze(data)}catch(err){r={ok:false}}scaleRes(r,1/ps);hideScore();overlay=null;onResult(r,true);drawStill();URL.revokeObjectURL(url)};im.src=url};
+    const data=grab(im,im.naturalWidth,im.naturalHeight,1400);const ps=proc.width/im.naturalWidth;let r;try{r=analyze(data,anOpts())}catch(err){r={ok:false}}scaleRes(r,1/ps);hideScore();overlay=null;onResult(r,true);drawStill();URL.revokeObjectURL(url)};im.src=url};
 function drawStill(){if(!still)return;sizeDisp();const f=fit(still.naturalWidth,still.naturalHeight);dctx.fillStyle='#111';dctx.fillRect(0,0,disp.width,disp.height);dctx.drawImage(still,f.ox,f.oy,still.naturalWidth*f.s,still.naturalHeight*f.s);drawOverlay(f)}
 window.addEventListener('resize',()=>{if(still)drawStill()});
 
@@ -578,8 +614,8 @@ function renderResults(){
   if(!rs.length){$('restab').innerHTML='<tr><td class="muted" style="padding:22px">لا توجد نتائج بعد. صحّح الأوراق من تبويب «التصحيح بالكاميرا».</td></tr>';$('items').innerHTML='<span class="muted">تظهر بعد التصحيح.</span>';return}
   let h='<tr><th>الرقم</th><th>الاسم</th><th>الدرجة</th><th>النسبة</th><th></th></tr>';
   rs.forEach(r=>{const t=recTotals(r);const missP=kp.filter(p=>!r.pages[p]).length;const col=t.pct>=90?'#e3f3ea;color:#1d7f4a':t.pct>=60?'#fff3d6;color:#8a5a00':'#fbe6e2;color:#c8402c';
-    h+=`<tr><td class="n">${r.sid?AR(r.sid):'—'}</td><td>${esc(r.sid?studentName(r.sid):'')||'<span class="muted">'+(r.sid?'بلا اسم':'لم يظلّل رقمه')+'</span>'}${missP?` <span class="muted">(ناقص ${AR(missP)} صفحة)</span>`:''}</td><td class="n">${AR(t.sc)} / ${AR(missP?fullTot:t.tot)}</td><td><span class="pct" style="background:${col}">${AR(t.pct)}٪</span></td><td class="n"><button class="ghost" data-d="${r.id}" style="min-height:34px;padding:2px 10px;font-size:14px">التفاصيل</button> <button class="ghost" data-x="${r.id}" style="min-height:34px;padding:2px 10px;font-size:14px">حذف</button></td></tr>`;
-    if(openRow===r.id){let det='';let qn=0;kp.forEach(p=>{const pg=r.pages[p];S.keys[p].forEach((k,i)=>{qn++;if(!pg){det+=`<span class="e">${AR(qn)}: لم تُصحّح</span>`;return}const a=pg.ans[i];det+=a===k?`<span class="c">${AR(qn)} ✓</span>`:`<span class="w">${AR(qn)}: ${a>=0?LET[a]:a===-2?'أكثر من إجابة':'فارغ'} ← ${k>=0?LET[k]:'؟'}</span>`})});h+=`<tr><td colspan="5" class="det">${det}</td></tr>`}});
+    h+=`<tr><td class="n">${r.sid?AR(r.sid):'—'}</td><td>${esc(r.sid?studentName(r.sid):'')||'<span class="muted">'+(r.sid?'بلا اسم':'لم يظلّل رقمه')+'</span>'}${missP?` <span class="muted">(ناقص ${AR(missP)} صفحة)</span>`:''}${(()=>{const n=Object.values(r.pages).reduce((t,pg)=>t+(pg.fl||[]).filter(Boolean).length,0);return n?` <span class="pct" style="background:#fff3d6;color:#8a5a00">${AR(n)} تنبيه</span>`:''})()}</td><td class="n">${AR(t.sc)} / ${AR(missP?fullTot:t.tot)}</td><td><span class="pct" style="background:${col}">${AR(t.pct)}٪</span></td><td class="n"><button class="ghost" data-d="${r.id}" style="min-height:34px;padding:2px 10px;font-size:14px">التفاصيل</button> <button class="ghost" data-x="${r.id}" style="min-height:34px;padding:2px 10px;font-size:14px">حذف</button></td></tr>`;
+    if(openRow===r.id){let det='';let qn=0;kp.forEach(p=>{const pg=r.pages[p];S.keys[p].forEach((k,i)=>{qn++;if(!pg){det+=`<span class="e">${AR(qn)}: لم تُصحّح</span>`;return}const a=pg.ans[i],fl=pg.fl&&pg.fl[i];const note=fl==='erase'?' (أثر مسح)':'';det+=a===k?`<span class="c">${AR(qn)} ✓${note}</span>`:`<span class="w">${AR(qn)}: ${a>=0?LET[a]:a===-2?'أكثر من إجابة':'متروك'} ← ${k>=0?LET[k]:'؟'}${note}</span>`})});h+=`<tr><td colspan="5" class="det">${det}</td></tr>`}});
   $('restab').innerHTML=h;
   /* تحليل الأسئلة */
   let ih='',qn=0;kp.forEach(p=>S.keys[p].forEach((k,i)=>{qn++;let c=0,n=0;rs.forEach(r=>{const pg=r.pages[p];if(!pg)return;n++;if(pg.ans[i]===k)c++});const pc=n?Math.round(c/n*100):0;
