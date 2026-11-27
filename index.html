@@ -453,8 +453,8 @@ function analyze(img,opts){/* img: ImageData */
     let P=[];for(const rr of [ra,(ra+rb)/2,rb])for(let t=0;t<24;t++){const an=t/24*6.2832,dx=rr*Math.cos(an),dy=rr*Math.sin(an);const[x,y]=mapPt(h,X+dx,Y+dy);P.push([dx,dy,gs(x,y)])}
     let A=0,B=0,C=0;const fit=Q=>{let sv=0,sx=0,sy=0,xx=0,yy=0,xv=0,yv=0;for(const[dx,dy,v]of Q){sv+=v;sx+=dx;sy+=dy}const n=Q.length,mx=sx/n,my=sy/n;A=sv/n;for(const[dx,dy,v]of Q){xx+=(dx-mx)**2;yy+=(dy-my)**2;xv+=(dx-mx)*(v-A);yv+=(dy-my)*(v-A)}B=xx?xv/xx:0;C=yy?yv/yy:0;A=A-B*mx-C*my};
     fit(P);for(let it=0;it<2;it++){const Q=P.filter(([dx,dy,v])=>v>=0.88*(A+B*dx+C*dy));if(Q.length<P.length*0.4)break;fit(Q)}
-    let sd=0,n=0;for(let dy=-ri;dy<=ri+1e-9;dy+=0.4)for(let dx=-ri;dx<=ri+1e-9;dx+=0.4){if(dx*dx+dy*dy>ri*ri)continue;const[x,y]=mapPt(h,X+dx,Y+dy);const pr=Math.max(20,A+B*dx+C*dy);sd+=Math.max(0,1-gs(x,y)/pr);n++}
-    return sd/n};
+    let sd=0,ink=0,n=0;const qd=[0,0,0,0],qn=[0,0,0,0];for(let dy=-ri;dy<=ri+1e-9;dy+=0.3)for(let dx=-ri;dx<=ri+1e-9;dx+=0.3){if(dx*dx+dy*dy>ri*ri)continue;const[x,y]=mapPt(h,X+dx,Y+dy);const pr=Math.max(20,A+B*dx+C*dy);const q=gs(x,y)/pr;const v=Math.max(0,1-q);sd+=v;if(q<0.87)ink++;n++;const k=(dx>=0?1:0)+(dy>=0?2:0);qd[k]+=v;qn[k]++}
+    shade.ink=ink/n;shade.qmin=Math.min(...qd.map((v,i)=>qn[i]?v/qn[i]:0));return sd/n};
   /* رمز الصفحة */
   const bit=x=>(frac(x+pick.bx,G.bitY+pick.by,1.3,0.45)>0.5||shade(x+pick.bx,G.bitY+pick.by,1.2,3.0,3.4)>0.4)?1:0;
   let page=0;G.pageX.forEach((x,k)=>page|=bit(x)<<k);let code=0;G.codeX.forEach((x,k)=>code|=bit(x)<<k);
@@ -462,7 +462,7 @@ function analyze(img,opts){/* img: ImageData */
   /* مواقع الأسئلة: من النموذج المحفوظ إن وُجد (لا يتأثر بالظل)، وإلا من الشرطات الجانبية */
   let rows=opts&&opts.rowsFor?opts.rowsFor(page,code):null;
   if(!rows){
-    const prof=[];for(let Y=G.trackY0;Y<=G.trackY1;Y+=0.3){let c=0;for(const X of [10.6,12,13.4]){const[x,y]=mapPt(h,X,Y);c+=dark(x,y)}prof.push(c/3)}
+    const prof=[];for(let Y=G.trackY0;Y<=G.trackY1;Y+=0.3){let best=0;for(let ox=-4.5;ox<=4.5;ox+=0.75){let c=0;for(const X of [10.9,12,13.1]){const[x,y]=mapPt(h,X+ox,Y);c+=dark(x,y)}if(c>best)best=c}prof.push(best/3)}
     rows=[];let st=-1;
     for(let i=0;i<=prof.length;i++){const on=i<prof.length&&prof[i]>=0.6;if(on&&st<0)st=i;if(!on&&st>=0){const len=(i-st)*0.3;if(len>=1.2&&len<=4.6)rows.push(G.trackY0+(st+i-1)/2*0.3);st=-1}}
     if(!rows.length)return{ok:false,why:'norows',quad:pick.Q}}
@@ -471,16 +471,34 @@ function analyze(img,opts){/* img: ImageData */
   if(opts&&opts.rowsFor&&opts.rowsFor(page,code)){/* تحقق أن الورقة مطابقة لمواقع النموذج */
     let hit=0;rows.forEach(Y=>{let best=0;for(const d of [-0.6,0,0.6])best=Math.max(best,frac(12,Y+d,0.9,0.3));if(best>0.4)hit++});
     if(hit<rows.length*0.6)return{ok:false,why:'align',quad:pick.Q}}
-  const ratios=rows.map(Y=>G.optX.map(X=>shade(X,Y,1.7,3.1,3.7)));
-  const answers=ratios.map(r=>decide(r,TH));
-  /* تنبيهات: متروك، أكثر من إجابة، أثر مسح (دائرة ثانية فيها عتمة خفيفة) */
-  const flags=ratios.map((r,i)=>{const a=answers[i];if(a===-1)return'blank';if(a===-2)return'multi';const o=r.filter((v,j)=>j!==a);return Math.max(...o)>=0.13?'erase':''});
+  /* تتبّع حلقة كل دائرة مطبوعة لتصحيح انحناء الورقة أو ميلها (حتى ٣ مم) */
+  const ringSc=(X,Y,r)=>{/* أضعف ربع من الحلقة: الظل يعطي تبايناً من جهة واحدة فقط، والحلقة المطبوعة من كل الجهات */
+    let mn=9;for(let q=0;q<4;q++){let i=0,o=0;for(let t=0;t<6;t++){const an=(q*6+t+0.5)/24*6.2832,c=Math.cos(an),sn=Math.sin(an);let[x,y]=mapPt(h,X+r*c,Y+r*sn);i+=gs(x,y);[x,y]=mapPt(h,X+(r+0.9)*c,Y+(r+0.9)*sn);o+=gs(x,y)}const v=(o-i)/(o+1);if(v<mn)mn=v}return mn};
+  const search=(X,Y,r,R,st,X0=X,Y0=Y)=>{let bx=0,by=0,bs=-1;for(let dy=-R;dy<=R+1e-9;dy+=st)for(let dx=-R;dx<=R+1e-9;dx+=st){const v=ringSc(X+dx,Y+dy,r)-0.012*Math.hypot(dx+(X-X0),dy+(Y-Y0));if(v>bs){bs=v;bx=dx;by=dy}}return[bx,by,bs]};
+  const med=a=>{const b=[...a].sort((p,q)=>p-q);return b.length?b[b.length>>1]:0};
+  /* إزاحة السطر كله أولاً (انحناء الورقة يتغير ببطء)، ثم ضبط كل دائرة حول إزاحة السطر */
+  const lockRow=(Xs,Y,r,R)=>Xs.map(X=>{const[cx,cy,cs]=search(X,Y,r,R,0.5);if(cs<=0.05)return[X,Y];const[fx,fy,fs]=search(X+cx,Y+cy,r,0.5,0.25,X,Y);return[X+cx+fx,Y+cy+fy]});
+  /* لكل دائرة: نسبة الحبر (خطوط قلم الرصاص أو الحبر) ومتوسط العتمة */
+  /* خطوط القلم: نقطة أغمق من جانبيها معاً (الظل أغمق من جهة واحدة فقط) */
+  const strokeFrac=(X,Y,ri)=>{let c=0,n=0;const D=0.55,U=[[1,0],[0,1],[0.707,0.707],[0.707,-0.707]];
+    for(let dy=-ri;dy<=ri+1e-9;dy+=0.3)for(let dx=-ri;dx<=ri+1e-9;dx+=0.3){if(dx*dx+dy*dy>ri*ri)continue;n++;const[x,y]=mapPt(h,X+dx,Y+dy);const v=gs(x,y);
+      for(const[ux,uy]of U){const[ax,ay]=mapPt(h,X+dx+ux*D,Y+dy+uy*D),[bx2,by2]=mapPt(h,X+dx-ux*D,Y+dy-uy*D);if(v<0.9*Math.min(gs(ax,ay),gs(bx2,by2))){c++;break}}}
+    return c/n};
+  const meas=(X,Y,ri)=>{const d=shade(X,Y,ri,ri+1.6,ri+2.2);const qm=shade.qmin;return{d,ink:qm,m:Math.max(qm/0.08,d/0.3)}};
+  const cells=rows.map(Y=>lockRow(G.optX,Y,G.bubR-0.12,3).map(([x2,y2])=>Object.assign(meas(x2,y2,1.55),{X:x2,Y:y2})));
+  const pickOne=row=>{let m=0;row.forEach((c,i)=>{if(c.m>row[m].m)m=i});if(row[m].m<1)return{a:-1,f:'blank'};
+    const o=row.filter((c,i)=>i!==m);const s2=o.reduce((p,c)=>c.m>p.m?c:p,o[0]);
+    if(s2.m>=1&&s2.m>=row[m].m*0.6)return{a:-2,f:'multi'};
+    return{a:m,f:s2.m>=0.5?'erase':''}};
+  const picks2=cells.map(pickOne);const answers=picks2.map(p=>p.a),flags=picks2.map(p=>p.f);
+  const ratios=cells.map(r=>r.map(c=>c.d)),inks=cells.map(r=>r.map(c=>c.ink));
   /* بصمة منطقة اسم الطالب (خط اليد) لاكتشاف تغيّر الورقة */
   const nameSig=[];for(let cy=0;cy<3;cy++)for(let cx=0;cx<16;cx++){let c=0,t=0;for(let yy=0;yy<4;yy++)for(let xx=0;xx<8;xx++){const X=108+cx*4+xx*0.5,Y=38.5+cy*3.4+yy*0.85;const[x,y]=mapPt(h,X,Y);c+=dark(x,y);t++}nameSig.push(c/t)}
-  const sr=G.sidY.map(Y=>Array.from({length:10},(_,k)=>shade(G.sidX(k),Y,1.3,2.7,3.0)));
-  const tens=decide(sr[0],TH),units=decide(sr[1],TH);
+  const sr=G.sidY.map(Y=>lockRow(Array.from({length:10},(_,k)=>G.sidX(k)),Y,G.sidR-0.1,1.5).map(([x2,y2])=>meas(x2,y2,1.3)));
+  const sidPick=row=>{const p=pickOne(row);return p.a};
+  const tens=sidPick(sr[0]),units=sidPick(sr[1]);
   let sid=null;if(units>=0&&tens!==-2)sid=(tens>0?tens:0)*10+units;if(sid===0)sid=null;
-  return{ok:true,page,code,answers,flags,nameSig,ratios,rows,sid,h,quad:pick.Q}}}
+  return{ok:true,page,code,answers,flags,nameSig,ratios,inks,cells:cells.map(r=>r.map(c=>[c.X,c.Y])),rows,sid,h,quad:pick.Q}}}
 
 /* ===================== حالة التصحيح ===================== */
 let S=store.get('omr_scan',null)||{keys:{},code:null,results:[],names:''};
@@ -588,12 +606,12 @@ function onResult(r,single){
     $('kdone').hidden=false}
   else{const cnt=k=>r.flags.filter(f=>f===k).length;const w=[[cnt('blank'),'متروك'],[cnt('multi'),'أكثر من إجابة'],[cnt('erase'),'أثر مسح']].filter(x=>x[0]).map(x=>x[1]+' '+AR(x[0])).join('، ');
     showScore(g.big,g.small+(w?'\nانتبه: '+w:''),good);clearTimeout(scoreT);scoreT=setTimeout(hideScore,w?6000:3500);say(w?'تم مع تنبيه — راجع المعلَّم على الورقة ثم اسحبها':'تم ✓ اسحب الورقة لتظهر التي تحتها')}
-  overlay={quad:r.quad,col:'#22c55e',h:r.h,rows:r.rows,marks:g.marks};if(mode==='grade'){lastG=g;lastOv=overlay}}
+  overlay={quad:r.quad,col:'#22c55e',h:r.h,rows:r.rows,cells:r.cells,marks:g.marks};if(mode==='grade'){lastG=g;lastOv=overlay}}
 function drawOverlay(f){if(!overlay)return;const P=(x,y)=>[f.ox+x*f.s,f.oy+y*f.s];
   dctx.lineWidth=Math.max(3,disp.width/220);dctx.strokeStyle=overlay.col;dctx.beginPath();overlay.quad.forEach((q,i)=>{const[x,y]=P(q.x,q.y);i?dctx.lineTo(x,y):dctx.moveTo(x,y)});dctx.closePath();dctx.stroke();
   if(!overlay.marks)return;const h=overlay.h;
   overlay.rows.forEach((Y,i)=>{const m=overlay.marks[i];if(!m)return;
-    const circ=(j,col,fillIt)=>{const[x0,y0]=mapPt(h,G.optX[j],Y),[x1]=mapPt(h,G.optX[j]+G.bubR+1.2,Y);const[x,y]=P(x0,y0);const rr=Math.abs(x1-x0)*f.s;dctx.beginPath();dctx.arc(x,y,Math.max(rr,5),0,7);dctx.strokeStyle=col;dctx.lineWidth=Math.max(2.5,rr/3.2);dctx.stroke()};
+    const circ=(j,col,fillIt)=>{const cc=overlay.cells&&overlay.cells[i]?overlay.cells[i][j]:[G.optX[j],Y];const[x0,y0]=mapPt(h,cc[0],cc[1]),[x1]=mapPt(h,cc[0]+G.bubR+1.2,cc[1]);const[x,y]=P(x0,y0);const rr=Math.abs(x1-x0)*f.s;dctx.beginPath();dctx.arc(x,y,Math.max(rr,5),0,7);dctx.strokeStyle=col;dctx.lineWidth=Math.max(2.5,rr/3.2);dctx.stroke()};
     if(mode==='key'){if(m.a>=0)circ(m.a,'#22c55e')}
     else{if(m.k>=0)circ(m.k,'#22c55e');if(m.a>=0&&m.a!==m.k)circ(m.a,'#ef4444');if(m.f){const lab={blank:'متروك',multi:'أكثر من إجابة',erase:'أثر مسح'}[m.f],col={blank:'#f59e0b',multi:'#ef4444',erase:'#a855f7'}[m.f];const[x0,y0]=mapPt(h,G.optX[3]-5,Y);const[x,y]=P(x0,y0);const fs=Math.round(disp.width/28);dctx.font='bold '+fs+'px Tahoma';const tw=dctx.measureText(lab).width;dctx.fillStyle=col;dctx.fillRect(x-tw-8,y-fs*0.8,tw+12,fs*1.15);dctx.fillStyle='#fff';dctx.textAlign='right';dctx.fillText(lab,x,y+fs*0.2);dctx.textAlign='start'}}})}
 function loop(t){if(!running)return;requestAnimationFrame(loop);sizeDisp();
